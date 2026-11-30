@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Bluefalls Software Factory: run one factory stage in a visible herdr agent pane.
+
+`herdr-dispatch <job> <role>` picks a vendor for the role (cross-vendor and quota-aware),
+opens or reuses a herdr workspace for the job worktree, starts or reuses a named agent,
+sends a self-contained prompt that points at `.claude/agents/<role>.md`, waits for the turn
+to settle, and then verifies the artifact mechanically. It never trusts the agent's own
+"done" claim: the artifact must exist, be newer than the dispatch, and start with the
+role's contract marker.
+
+Roles and artifacts (paths are under factory/jobs/<job-id>/):
+  builder            build.md                  STATUS: READY | STATUS: BLOCKED
+  reviewer-<surface> round-<N>/review-<s>.md   VERDICT: PASS | VERDICT: CHANGES
+  scout              scout.md                  (any non-empty text)
+
+Exit codes: 0 artifact valid · 2 usage/config error · 3 agent blocked (press F8 in herdr)
+            · 4 artifact missing, stale, or without its marker · 5 herdr command failed.
+State: factory/jobs/<job-id>/herdr.json (workspace, panes, agents, builder vendor).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+DEFAULTS: dict[str, Any] = {
+    "role_kinds": {
+        "builder": "claude",
+        "reviewer-code": "codex",
+        "reviewer-security": "codex",
+        "reviewer-ui": "agy",
+        "reviewer-ux": "agy",
+        "scout": "grok",
+    },
+    "fallback_kinds": {
+        "claude": ["agy"],
+        "codex": ["claude", "agy"],
+        "grok": ["agy"],
+        "agy": ["claude"],
+    },
+    # omarchy agent account providers; kinds not listed here are not quota-checked.
+    "quota_providers": {"claude": "claude", "codex": "codex", "grok": "grok"},
+    "quota_threshold_pct": 80,
+    "timeouts_ms": {"builder": 1800000, "reviewer": 900000, "scout": 600000},
+    "start_timeout_ms": 60000,
+}
+ROLE_RE = re.compile(r"^(builder|scout|reviewer-[a-z]+)$")
+
+
+class DispatchError(RuntimeError):
+    def __init__(self, message: str, code: int = 2) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def repo_root() -> Path:
+    override = os.environ.get("FACTORY_REPO_ROOT")
+    if override:
+        return Path(override).resolve()
+    return Path(__file__).resolve().parents[2]
+
+
+def load_settings(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    config = json.loads((root / "factory" / "config.json").read_text(encoding="utf-8"))
+    settings = json.loads(json.dumps(DEFAULTS))
+    for key, value in (config.get("herdr") or {}).items():
+        if isinstance(value, dict) and isinstance(settings.get(key), dict):
+            settings[key].update(value)
+        else:
+            settings[key] = value
+    return config, settings
+
+
+def resolve_job_dir(root: Path, ref: str) -> Path:
+    jroot = root / "factory" / "jobs"
+    exact = jroot / ref
+    if (exact / "job.json").is_file():
+        return exact
+    for cand in sorted(jroot.iterdir()) if jroot.is_dir() else []:
+        jfile = cand / "job.json"
+        if jfile.is_file():
+            data = json.loads(jfile.read_text(encoding="utf-8"))
+            if str(data.get("issue_number")) == ref or data.get("job_id") == ref:
+                return cand
+    raise DispatchError(f"Job not found: {ref}")
+
+
+def agent_name(role: str, job_id: str) -> str:
+    """herdr names must match [a-z][a-z0-9_-]{0,31}."""
+    num = re.match(r"\d+", job_id)
+    name = f"{role}-{num.group(0) if num else re.sub(r'[^a-z0-9]', '', job_id.lower())}"
+    return name[:32]
+
+
+def quota_status(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Map provider -> {usable, max_pct, reason} from `omarchy agent account list --json`."""
+    exe = os.environ.get("FACTORY_OMARCHY_BIN", "omarchy")
+    if not shutil.which(exe):
+        return {}
+    try:
+        proc = subprocess.run([exe, "agent", "account", "list", "--json"], capture_output=True,
+                              text=True, timeout=30, check=False)
+        providers = json.loads(proc.stdout or "[]")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return {}
+    status: dict[str, dict[str, Any]] = {}
+    for prov in providers if isinstance(providers, list) else []:
+        accounts = [a for a in prov.get("accounts", []) if a.get("active")]
+        if not accounts:
+            continue
+        acct = accounts[0]
+        pcts = [float(lim.get("percent") or 0) for lim in acct.get("limits", [])]
+        max_pct = round(max(pcts, default=0.0) * 100)  # percent is 0.0-1.0
+        threshold = float(prov.get("threshold") or settings["quota_threshold_pct"])
+        if not acct.get("signedIn"):
+            status[prov.get("provider")] = {"usable": False, "max_pct": max_pct, "reason": "not signed in"}
+        elif max_pct >= threshold:
+            status[prov.get("provider")] = {"usable": False, "max_pct": max_pct,
+                                            "reason": f"quota {max_pct}% >= {threshold:g}%"}
+        else:
+            status[prov.get("provider")] = {"usable": True, "max_pct": max_pct, "reason": "ok"}
+    return status
+
+
+def choose_kind(role: str, settings: dict[str, Any], quotas: dict[str, dict[str, Any]],
+                builder_kind: str | None, forced: str | None) -> tuple[str, list[str]]:
+    """Return (kind, notes). Reviewers never share the builder's vendor."""
+    notes: list[str] = []
+    primary = forced or settings["role_kinds"].get(role)
+    if not primary:
+        raise DispatchError(f"No herdr kind configured for role '{role}'")
+    candidates = [primary] + ([] if forced else list(settings["fallback_kinds"].get(primary, [])))
+    for kind in candidates:
+        if role.startswith("reviewer-") and builder_kind and kind == builder_kind:
+            notes.append(f"{kind}: skipped (same vendor as builder)")
+            continue
+        provider = settings["quota_providers"].get(kind)
+        q = quotas.get(provider) if provider else None
+        if q is not None and not q["usable"]:
+            notes.append(f"{kind}: skipped ({q['reason']})")
+            continue
+        if provider and q is None and quotas:
+            notes.append(f"{kind}: no quota data for provider '{provider}'")
+        return kind, notes
+    raise DispatchError(f"No usable vendor for {role}: " + "; ".join(notes), code=2)
+
+
+def artifact_for(role: str, jdir: Path, round_num: int) -> tuple[Path, re.Pattern[str] | None]:
+    if role == "builder":
+        return jdir / "build.md", re.compile(r"^STATUS: (READY|BLOCKED)\b")
+    if role == "scout":
+        return jdir / "scout.md", None
+    surface = role.removeprefix("reviewer-")
+    return (jdir / f"round-{round_num}" / f"review-{surface}.md",
+            re.compile(r"^VERDICT: (PASS|CHANGES)\b"))
+
+
+def build_prompt(role: str, root: Path, job: dict[str, Any], jdir: Path, artifact: Path,
+                 base: str, task: str | None) -> str:
+    wt = job.get("worktree") or str(root / ".worktrees" / job["job_id"])
+    agent_file = root / ".claude" / "agents" / f"{role}.md"
+    lines = [
+        f"You are the Bluefalls software factory `{role}` for job {job['job_id']} "
+        f"(issue #{job.get('issue_number')}, round {job.get('round', 0)}).",
+        f"Instructions: read and follow {agent_file} exactly. Its output contract is binding.",
+        f"Main checkout: {root}",
+        f"Job directory: {jdir}",
+        f"Worktree: {wt} (do all edits, builds and tests there; never edit the main checkout)",
+        f"Base branch: origin/{base}",
+        f"ARTIFACT: {artifact}",
+    ]
+    if role == "builder":
+        lines.append(f"Before you write the artifact, run: python3 {root}/factory/bin/gate {job['job_id']} "
+                     "and fix every failure. Never edit protected paths or weaken tests.")
+    if task:
+        lines.append(f"Task: {task}")
+    lines.append("Write the artifact file, then reply with one line: the artifact path and its first line.")
+    return "\n".join(lines)
+
+
+def herdr(args: list[str], timeout: float | None = None) -> dict[str, Any]:
+    exe = os.environ.get("FACTORY_HERDR_BIN", "herdr")
+    try:
+        proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout, check=False)
+    except FileNotFoundError as exc:
+        raise DispatchError(f"herdr not found ({exe})", code=5) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise DispatchError(f"herdr {' '.join(args[:2])} timed out", code=5) from exc
+    out = proc.stdout.strip()
+    try:
+        data = json.loads(out.splitlines()[-1]) if out else {}
+    except ValueError:
+        data = {"raw": out}
+    if proc.returncode != 0:
+        detail = (proc.stderr.strip() or out)[:400]
+        raise DispatchError(f"herdr {' '.join(args[:2])} failed (rc={proc.returncode}): {detail}", code=5)
+    return data
+
+
+def find_id(data: Any, key: str) -> str | None:
+    """Find the first value for `key` anywhere in a herdr JSON result."""
+    if isinstance(data, dict):
+        if isinstance(data.get(key), (str, int)):
+            return str(data[key])
+        for value in data.values():
+            found = find_id(value, key)
+            if found:
+                return found
+    elif isinstance(data, list):
+        for value in data:
+            found = find_id(value, key)
+            if found:
+                return found
+    return None
+
+
+def agent_state(name: str) -> str:
+    try:
+        data = herdr(["agent", "get", name], timeout=30)
+    except DispatchError:
+        return "missing"
+    return find_id(data, "agent_status") or find_id(data, "status") or "unknown"
+
+
+def ensure_pane(state: dict[str, Any], name: str, wt: str) -> str:
+    if name in state.get("agents", {}):
+        return state["agents"][name]["pane"]
+    if not state.get("root_pane"):
+        ws = herdr(["workspace", "create", "--cwd", wt, "--label", state["label"], "--no-focus"], timeout=60)
+        state["workspace_id"] = find_id(ws, "workspace_id")
+        state["root_pane"] = find_id(ws, "pane_id")
+        if not state["root_pane"]:
+            raise DispatchError("herdr workspace create returned no pane_id", code=5)
+        if not state.get("agents"):
+            state["root_free"] = True
+    if state.pop("root_free", False):
+        return state["root_pane"]
+    split = herdr(["pane", "split", "--pane", state["root_pane"], "--direction", "right",
+                   "--cwd", wt, "--no-focus"], timeout=60)
+    pane = find_id(split, "pane_id")
+    if not pane:
+        raise DispatchError("herdr pane split returned no pane_id", code=5)
+    return pane
+
+
+def verify_artifact(path: Path, marker: re.Pattern[str] | None, started: float) -> tuple[bool, str]:
+    if not path.is_file():
+        return False, "missing"
+    if path.stat().st_mtime < started - 1:
+        return False, "stale (older than this dispatch)"
+    first = next((ln.strip() for ln in path.read_text(encoding="utf-8", errors="replace").splitlines()
+                  if ln.strip()), "")
+    if not first:
+        return False, "empty"
+    if marker and not marker.match(first):
+        return False, f"first line does not match contract: {first[:80]!r}"
+    return True, first
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="herdr-dispatch", description=__doc__.split("\n")[0])
+    ap.add_argument("job", help="job id or issue number")
+    ap.add_argument("role", help="builder | reviewer-<surface> | scout")
+    ap.add_argument("--kind", help="force a herdr agent kind (skips fallback, keeps the vendor rule)")
+    ap.add_argument("--task", help="extra task text (scout question, focus area)")
+    ap.add_argument("--timeout", type=int, help="turn timeout in ms")
+    ap.add_argument("--dry-run", action="store_true", help="print the plan; do not call herdr")
+    ap.add_argument("--close-pane", action="store_true", help="close the pane after a valid artifact")
+    args = ap.parse_args(argv)
+
+    started = time.time()
+    try:
+        if not ROLE_RE.match(args.role):
+            raise DispatchError(f"Invalid role '{args.role}'")
+        root = repo_root()
+        config, settings = load_settings(root)
+        jdir = resolve_job_dir(root, args.job)
+        job = json.loads((jdir / "job.json").read_text(encoding="utf-8"))
+        state_path = jdir / "herdr.json"
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {
+            "label": f"factory-{agent_name('job', job['job_id']).removeprefix('job-')}", "agents": {}}
+        builder_kind = state.get("builder_kind") or (
+            None if args.role == "builder" else settings["role_kinds"].get("builder"))
+        quotas = quota_status(settings)
+        kind, notes = choose_kind(args.role, settings, quotas, builder_kind, args.kind)
+        name = agent_name(args.role, job["job_id"])
+        artifact, marker = artifact_for(args.role, jdir, int(job.get("round", 0)))
+        prompt = build_prompt(args.role, root, job, jdir, artifact,
+                              config.get("base_branch", "main"), args.task)
+        timeout = args.timeout or settings["timeouts_ms"].get(
+            "reviewer" if args.role.startswith("reviewer-") else args.role, 900000)
+        wt = str(job.get("worktree") or root / ".worktrees" / job["job_id"])
+
+        if args.dry_run:
+            print(json.dumps({"job": job["job_id"], "role": args.role, "kind": kind, "agent": name,
+                              "notes": notes, "artifact": str(artifact), "timeout_ms": timeout,
+                              "worktree": wt, "prompt": prompt}, indent=2))
+            return 0
+        if not Path(wt).is_dir():
+            raise DispatchError(f"Worktree missing: {wt} (advance the job past intake first)")
+
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        existing = state.get("agents", {}).get(name)
+        if existing and existing.get("kind") != kind:
+            raise DispatchError(f"Agent {name} already runs kind {existing['kind']}; close it before "
+                                f"switching to {kind}")
+        if not existing or agent_state(name) == "missing":
+            state.get("agents", {}).pop(name, None)
+            pane = ensure_pane(state, name, wt)
+            state.setdefault("agents", {})[name] = {"kind": kind, "pane": pane, "role": args.role}
+            try:
+                herdr(["agent", "start", name, "--kind", kind, "--pane", pane,
+                       "--timeout", str(settings["start_timeout_ms"])],
+                      timeout=settings["start_timeout_ms"] / 1000 + 30)
+            except DispatchError as exc:
+                if "agent_not_ready" not in str(exc):
+                    state["agents"].pop(name, None)
+                    raise
+                # First-run trust/auth dialog: keep the pane so a re-run reuses the agent.
+                state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+                raise DispatchError(f"{name} started but waits on a dialog (trust/sign-in); "
+                                    "answer it in herdr (F8), then run herdr-dispatch again", code=3)
+        if args.role == "builder":
+            state["builder_kind"] = kind
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+        if agent_state(name) == "blocked":
+            raise DispatchError(f"{name} is blocked before the prompt; press F8 in herdr", code=3)
+        herdr(["agent", "prompt", name, prompt, "--wait", "--timeout", str(timeout)],
+              timeout=timeout / 1000 + 60)
+        status = agent_state(name)
+        if status == "blocked":
+            raise DispatchError(f"{name} is blocked and needs the operator (press F8 in herdr)", code=3)
+        ok, detail = verify_artifact(artifact, marker, started)
+        result = {"job": job["job_id"], "role": args.role, "kind": kind, "agent": name,
+                  "pane": state["agents"][name]["pane"], "status": status, "notes": notes,
+                  "artifact": str(artifact), "artifact_ok": ok, "first_line": detail}
+        print(json.dumps(result))
+        if not ok:
+            print(f"ARTIFACT INVALID: {detail}. Inspect: herdr agent read {shlex.quote(name)} "
+                  "--source recent-unwrapped --lines 160", file=sys.stderr)
+            return 4
+        if args.close_pane:
+            herdr(["pane", "close", state["agents"][name]["pane"]], timeout=30)
+            state["agents"].pop(name, None)
+            state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        return 0
+    except DispatchError as exc:
+        print(f"herdr-dispatch: {exc}", file=sys.stderr)
+        return exc.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

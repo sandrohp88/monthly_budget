@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Bluefalls Software Factory risk/surface reviewer router."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def repo_root() -> Path:
+    """Resolve the main factory repository root."""
+    override = os.environ.get("FACTORY_REPO_ROOT")
+    if override:
+        return Path(override).resolve()
+    return Path(__file__).resolve().parents[2]
+
+
+def parse_intake_metadata(intake_path: Path) -> tuple[str, list[str]]:
+    """Read RISK and SURFACES lines from intake.md."""
+    if not intake_path.is_file():
+        raise RuntimeError(f"Missing intake.md: {intake_path}")
+    risk = ""
+    surfaces_raw = "none"
+    for line in intake_path.read_text(encoding="utf-8").splitlines()[:20]:
+        stripped = line.strip()
+        if stripped.startswith("RISK:"):
+            risk = stripped.split(":", 1)[1].strip().lower()
+        elif stripped.startswith("SURFACES:"):
+            surfaces_raw = stripped.split(":", 1)[1].strip().lower()
+    if not risk:
+        raise RuntimeError(f"RISK header missing in {intake_path}")
+    surfaces = [
+        s.strip()
+        for s in surfaces_raw.split(",")
+        if s.strip() and s.strip() != "none"
+    ]
+    return (risk, surfaces)
+
+
+def resolve_reviewers(config: dict[str, Any], risk: str, surfaces: list[str]) -> dict[str, str]:
+    """Compute reviewer role -> model mapping from config.json."""
+    routing = config.get("routing", {})
+    if risk not in routing:
+        raise RuntimeError(f"Unknown risk tier '{risk}' (expected one of {sorted(routing)})")
+    reviewers: dict[str, str] = dict(routing[risk])
+    surface_map = config.get("surface_reviewers", {})
+    for surface in surfaces:
+        if surface not in surface_map:
+            raise RuntimeError(f"Unknown surface '{surface}' (expected one of {sorted(surface_map)})")
+        reviewers.update(surface_map[surface])
+    return reviewers
+
+
+def resolve_job_dir(root: Path, ref: str) -> Path:
+    """Find job directory by job_id or issue number."""
+    jroot = root / "factory" / "jobs"
+    exact = jroot / ref
+    if exact.is_dir() and (exact / "job.json").is_file():
+        return exact
+    for cand in sorted(jroot.iterdir()) if jroot.is_dir() else []:
+        jfile = cand / "job.json"
+        if jfile.is_file():
+            data = json.loads(jfile.read_text(encoding="utf-8"))
+            if str(data.get("issue_number")) == ref or data.get("job_id") == ref:
+                return cand
+    raise RuntimeError(f"Job not found: {ref}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="route", description="Route reviewers from intake.md")
+    parser.add_argument("job", help="Job ID or issue number")
+    args = parser.parse_args(argv)
+
+    root = repo_root()
+    config = json.loads((root / "factory" / "config.json").read_text(encoding="utf-8"))
+    job_dir = resolve_job_dir(root, args.job)
+    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    job_id = job["job_id"]
+
+    risk, surfaces = parse_intake_metadata(job_dir / "intake.md")
+    reviewers = resolve_reviewers(config, risk, surfaces)
+
+    job_bin = root / "factory" / "bin" / "job"
+    agents_json = json.dumps(reviewers, sort_keys=True)
+    proc = subprocess.run(
+        [sys.executable, str(job_bin), "agents", job_id, agents_json],
+        cwd=str(root),
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        print(proc.stderr.strip() or proc.stdout.strip(), file=sys.stderr)
+        return proc.returncode
+
+    surf_label = ", ".join(surfaces) if surfaces else "none"
+    role_summary = ", ".join(f"{k}={v}" for k, v in reviewers.items())
+    print(f"Routed {job_id} (risk={risk}, surfaces={surf_label}): {role_summary}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

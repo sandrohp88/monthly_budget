@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bluefalls Software Factory — Local Board</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --surface: #111a2e;
+      --surface-2: #17233d;
+      --line: rgba(148, 163, 184, 0.18);
+      --text: #eef2f6;
+      --muted: #9aa8bd;
+      --accent: #38bdf8;
+      --green: #82c979;
+      --amber: #f4b860;
+      --red: #e26d5a;
+      --radius: 8px;
+      --font: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      line-height: 1.5;
+    }
+
+    .shell {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 18px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      margin-bottom: 18px;
+    }
+
+    .bf-lockup {
+      display: inline-flex;
+      gap: 12px;
+      align-items: center;
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    .bf-lockup strong {
+      display: block;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+
+    .bf-lockup small {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 7px 12px;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    .btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .stat-value {
+      margin-top: 4px;
+      font-size: 22px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 960px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--line);
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .job-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .job-card {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+      transition: background 120ms ease;
+    }
+
+    .job-card:last-child { border-bottom: none; }
+    .job-card:hover { background: var(--surface-2); }
+    .job-card.selected { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
+
+    .job-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+
+    .job-title {
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    .job-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border: 1px solid var(--line);
+      background: var(--surface-2);
+      color: var(--text);
+    }
+
+    .badge.ok { color: var(--green); border-color: rgba(130, 201, 121, 0.4); }
+    .badge.warn { color: var(--amber); border-color: rgba(244, 184, 96, 0.45); }
+    .badge.err { color: var(--red); border-color: rgba(226, 109, 90, 0.45); }
+    .badge.info { color: var(--accent); border-color: rgba(56, 189, 248, 0.45); }
+
+    .drawer-body {
+      padding: 16px;
+      font-size: 13px;
+    }
+
+    .artifact-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .tab {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 4px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .tab.active {
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    pre.artifact-view {
+      margin: 0;
+      padding: 12px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 540px;
+      overflow: auto;
+    }
+
+    .empty {
+      padding: 24px 16px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .num { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="bf-lockup">
+        <svg width="38" height="38" viewBox="0 0 512 512" aria-hidden="true">
+          <rect width="512" height="512" rx="96" fill="#101316"/>
+          <path d="M154 114C218 98 272 130 274 180C276 226 238 250 194 256C256 262 320 286 322 344C324 398 266 422 158 392" fill="none" stroke="#38bdf8" stroke-width="32" stroke-linecap="round"/>
+          <path d="M154 114V392" fill="none" stroke="#50d6c9" stroke-width="32" stroke-linecap="round"/>
+          <circle cx="154" cy="114" r="22" fill="#0b1220" stroke="#eef2f6" stroke-width="10"/>
+          <circle cx="194" cy="256" r="20" fill="#0b1220" stroke="#eef2f6" stroke-width="10"/>
+          <circle cx="154" cy="392" r="22" fill="#0b1220" stroke="#eef2f6" stroke-width="10"/>
+        </svg>
+        <div>
+          <strong>Bluefalls Software Factory</strong>
+          <small id="meta-line">Loading factory/jobs/index.json…</small>
+        </div>
+      </div>
+      <div class="controls">
+        <label><input type="checkbox" id="auto-refresh" checked> Auto-refresh (10s)</label>
+        <button class="btn" id="refresh-btn" type="button">Refresh now</button>
+      </div>
+    </header>
+
+    <section class="stats" id="stats-grid"></section>
+
+    <div class="layout">
+      <section class="panel">
+        <div class="panel-head">
+          <span>Factory Jobs</span>
+          <span class="num" id="job-count">0</span>
+        </div>
+        <div class="job-list" id="job-list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span id="drawer-title">Select a job</span>
+          <span id="drawer-stage"></span>
+        </div>
+        <div class="drawer-body" id="drawer-body">
+          <div class="empty">Click any job card to inspect artifacts, gate logs, and review verdicts.</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const state = { index: null, selectedJobId: null, selectedArtifact: null };
+
+    function stageBadgeClass(stage) {
+      if (stage === "merged") return "ok";
+      if (stage === "needs-human" || stage === "needs-info") return "warn";
+      if (stage === "rejected") return "err";
+      return "info";
+    }
+
+    function formatElapsed(isoStart, isoEnd) {
+      if (!isoStart) return "-";
+      const start = Date.parse(isoStart);
+      const end = isoEnd ? Date.parse(isoEnd) : Date.now();
+      if (Number.isNaN(start) || Number.isNaN(end)) return "-";
+      const secs = Math.max(0, Math.floor((end - start) / 1000));
+      if (secs < 60) return secs + "s";
+      const mins = Math.floor(secs / 60);
+      if (mins < 60) return mins + "m";
+      return Math.floor(mins / 60) + "h " + (mins % 60) + "m";
+    }
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    function renderStats(data) {
+      const grid = document.getElementById("stats-grid");
+      grid.replaceChildren();
+      const jobs = data.jobs || [];
+      const active = jobs.filter(j => !["merged", "rejected", "needs-human", "needs-info"].includes(j.stage)).length;
+      const needsHuman = jobs.filter(j => j.stage === "needs-human" || j.stage === "needs-info").length;
+      const merged = jobs.filter(j => j.stage === "merged").length;
+      const totalCost = jobs.reduce((acc, j) => acc + Number(j.cost_usd || 0), 0);
+
+      const cards = [
+        ["Active slots", active + " / " + (data.concurrency ?? 1)],
+        ["Waiting human", String(needsHuman)],
+        ["Merged", String(merged)],
+        ["Total tracked cost", "$" + totalCost.toFixed(4)]
+      ];
+      for (const [label, value] of cards) {
+        const card = el("div", "stat");
+        card.appendChild(el("div", "stat-label", label));
+        card.appendChild(el("div", "stat-value", value));
+        grid.appendChild(card);
+      }
+    }
+
+    function renderJobList(data) {
+      const list = document.getElementById("job-list");
+      const count = document.getElementById("job-count");
+      const jobs = data.jobs || [];
+      count.textContent = String(jobs.length);
+      list.replaceChildren();
+
+      if (!jobs.length) {
+        list.appendChild(el("div", "empty", "No jobs recorded yet. Run python3 factory/bin/job queue to begin."));
+        return;
+      }
+
+      for (const job of jobs) {
+        const card = el("div", "job-card" + (state.selectedJobId === job.job_id ? " selected" : ""));
+        card.addEventListener("click", () => selectJob(job));
+
+        const top = el("div", "job-top");
+        top.appendChild(el("div", "job-title", "#" + job.issue_number + " · " + (job.issue_title || job.job_id)));
+        top.appendChild(el("span", "badge " + stageBadgeClass(job.stage), job.stage));
+        card.appendChild(top);
+
+        const meta = el("div", "job-meta");
+        meta.appendChild(el("span", null, job.job_id));
+        meta.appendChild(el("span", null, "round " + (job.round ?? 0) + "/" + (job.round_limit ?? 3)));
+        meta.appendChild(el("span", null, "$" + Number(job.cost_usd || 0).toFixed(4)));
+        meta.appendChild(el("span", null, "elapsed " + formatElapsed(job.created_at, job.merged_at)));
+        if (job.pr_number) meta.appendChild(el("span", null, "PR #" + job.pr_number));
+        card.appendChild(meta);
+
+        list.appendChild(card);
+      }
+    }
+
+    async function loadArtifactText(job, relPath) {
+      const viewer = document.getElementById("artifact-viewer");
+      if (!viewer) return;
+      viewer.textContent = "Loading " + relPath + "…";
+      try {
+        const resp = await fetch("./jobs/" + encodeURIComponent(job.job_id) + "/" + relPath + "?t=" + Date.now());
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        viewer.textContent = await resp.text();
+      } catch (err) {
+        viewer.textContent = "Failed to load " + relPath + ": " + err.message;
+      }
+    }
+
+    function selectJob(job) {
+      state.selectedJobId = job.job_id;
+      renderJobList(state.index);
+
+      document.getElementById("drawer-title").textContent = job.job_id;
+      const stageBadge = document.getElementById("drawer-stage");
+      stageBadge.className = "badge " + stageBadgeClass(job.stage);
+      stageBadge.textContent = job.stage;
+
+      const body = document.getElementById("drawer-body");
+      body.replaceChildren();
+
+      const info = el("div", "job-meta");
+      info.style.marginBottom = "12px";
+      info.appendChild(el("span", null, "Issue #" + job.issue_number));
+      info.appendChild(el("span", null, "Port base " + (job.port_base ?? "-")));
+      info.appendChild(el("span", null, "Cost $" + Number(job.cost_usd || 0).toFixed(4)));
+      if ((job.unknown_models || []).length) {
+        info.appendChild(el("span", null, "Unpriced models: " + job.unknown_models.join(", ")));
+      }
+      body.appendChild(info);
+
+      const artifacts = job.artifacts || [];
+      if (!artifacts.length) {
+        body.appendChild(el("div", "empty", "No markdown or log artifacts recorded for this job."));
+        return;
+      }
+
+      if (!state.selectedArtifact || !artifacts.includes(state.selectedArtifact)) {
+        state.selectedArtifact = artifacts[0];
+      }
+
+      const tabs = el("div", "artifact-tabs");
+      for (const rel of artifacts) {
+        const btn = el("button", "tab" + (rel === state.selectedArtifact ? " active" : ""), rel);
+        btn.type = "button";
+        btn.addEventListener("click", () => {
+          state.selectedArtifact = rel;
+          selectJob(job);
+        });
+        tabs.appendChild(btn);
+      }
+      body.appendChild(tabs);
+
+      const pre = el("pre", "artifact-view");
+      pre.id = "artifact-viewer";
+      body.appendChild(pre);
+      loadArtifactText(job, state.selectedArtifact);
+    }
+
+    async function refreshBoard() {
+      const meta = document.getElementById("meta-line");
+      try {
+        const resp = await fetch("./jobs/index.json?t=" + Date.now());
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const data = await resp.json();
+        state.index = data;
+        meta.textContent = "Base " + (data.base_branch || "main") + " · updated " + (data.generated_at || "now");
+        renderStats(data);
+        renderJobList(data);
+        if (state.selectedJobId) {
+          const found = (data.jobs || []).find(j => j.job_id === state.selectedJobId);
+          if (found) selectJob(found);
+        }
+      } catch (err) {
+        meta.textContent = "Waiting for jobs/index.json (" + err.message + ")";
+        renderStats({ concurrency: 1, jobs: [] });
+        renderJobList({ jobs: [] });
+      }
+    }
+
+    document.getElementById("refresh-btn").addEventListener("click", refreshBoard);
+    setInterval(() => {
+      if (document.getElementById("auto-refresh").checked) refreshBoard();
+    }, 10000);
+    refreshBoard();
+  </script>
+</body>
+</html>

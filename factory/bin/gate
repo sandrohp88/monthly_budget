@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Bluefalls Software Factory deterministic pre-review and merge gate."""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+
+def repo_root() -> Path:
+    """Resolve the main factory repository root."""
+    override = os.environ.get("FACTORY_REPO_ROOT")
+    if override:
+        return Path(override).resolve()
+    return Path(__file__).resolve().parents[2]
+
+
+def load_config(root: Path) -> dict[str, Any]:
+    """Load factory/config.json."""
+    cfg_path = root / "factory" / "config.json"
+    return json.loads(cfg_path.read_text(encoding="utf-8"))
+
+
+def run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run git inside the target directory."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        text=True,
+        capture_output=True,
+    )
+
+
+def resolve_base_ref(worktree: Path, base_branch: str) -> str:
+    """Prefer origin/<base_branch> when present, otherwise <base_branch>."""
+    remote = f"origin/{base_branch}"
+    if run_git(["rev-parse", "--verify", remote], worktree).returncode == 0:
+        return remote
+    return base_branch
+
+
+def matches_any_pattern(rel_path: str, patterns: list[str]) -> str | None:
+    """Return matching protected_paths pattern if rel_path matches."""
+    posix_path = rel_path[2:] if rel_path.startswith("./") else rel_path
+    for pattern in patterns:
+        if fnmatch.fnmatch(posix_path, pattern):
+            return pattern
+        if pattern.endswith("/*") and posix_path.startswith(pattern[:-1]):
+            return pattern
+    return None
+
+
+def check_protected_paths(
+    worktree: Path,
+    base_ref: str,
+    patterns: list[str],
+    include_uncommitted: bool = False,
+) -> tuple[bool, list[str]]:
+    """Fail if protected paths were modified, renamed, deleted, or added in branch diff."""
+    if not patterns:
+        return (True, ["No protected_paths configured."])
+
+    violations: list[str] = []
+    diff_range = f"{base_ref}...HEAD"
+    proc = run_git(["diff", "--name-status", diff_range], worktree)
+    if proc.returncode != 0:
+        return (False, [f"git diff --name-status {diff_range} failed: {proc.stderr.strip()}"])
+
+    lines = proc.stdout.splitlines()
+    if include_uncommitted:
+        wt_proc = run_git(["diff", "--name-status", "HEAD"], worktree)
+        if wt_proc.returncode == 0:
+            lines.extend(wt_proc.stdout.splitlines())
+        st_proc = run_git(["status", "--porcelain"], worktree)
+        if st_proc.returncode == 0:
+            for st_line in st_proc.stdout.splitlines():
+                if st_line.startswith("?? "):
+                    lines.append(f"A\t{st_line[3:].strip()}")
+
+    for line in lines:
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        status = parts[0]
+        paths_to_check = parts[1:] if len(parts) > 1 else []
+        for candidate in paths_to_check:
+            hit = matches_any_pattern(candidate, patterns)
+            if hit:
+                violations.append(f"{status} {candidate} (matched {hit})")
+
+    if violations:
+        return (False, violations)
+    return (True, [f"Checked {len(patterns)} pattern(s) across {diff_range}: clean."])
+
+
+def scan_diff_text(diff_text: str, compiled_patterns: list[tuple[str, re.Pattern[str]]]) -> list[str]:
+    """Scan added lines in unified diff output and return file:line hits."""
+    hits: list[str] = []
+    current_file = "<unknown>"
+    new_line = 0
+
+    for raw in diff_text.splitlines():
+        if raw.startswith("+++ b/"):
+            current_file = raw[6:]
+            continue
+        if raw.startswith("+++ "):
+            continue
+        if raw.startswith("@@ "):
+            match = re.search(r"\+(\d+)(?:,\d+)?", raw)
+            if match:
+                new_line = int(match.group(1))
+            continue
+        if raw.startswith("+"):
+            content = raw[1:]
+            for raw_pat, regex in compiled_patterns:
+                if regex.search(content):
+                    hits.append(f"{current_file}:{new_line}: matched /{raw_pat}/ -> {content.strip()}")
+            new_line += 1
+        elif raw.startswith("-"):
+            continue
+        else:
+            new_line += 1
+    return hits
+
+
+def check_anti_slop_diff(
+    worktree: Path,
+    base_ref: str,
+    anti_slop_cfg: dict[str, Any],
+    include_uncommitted: bool = False,
+) -> tuple[bool, list[str]]:
+    """Reject added skipped/focused test patterns in branch diff."""
+    if not anti_slop_cfg.get("ban_skipped_tests_in_diff", True):
+        return (True, ["Anti-slop diff scan disabled in config."])
+    raw_patterns = anti_slop_cfg.get("forbidden_diff_patterns") or []
+    if not raw_patterns:
+        return (True, ["No forbidden_diff_patterns configured."])
+
+    compiled = [(p, re.compile(p)) for p in raw_patterns]
+    diff_range = f"{base_ref}...HEAD"
+    proc = run_git(["diff", "-U0", diff_range], worktree)
+    if proc.returncode != 0:
+        return (False, [f"git diff -U0 {diff_range} failed: {proc.stderr.strip()}"])
+
+    hits = scan_diff_text(proc.stdout, compiled)
+    if include_uncommitted:
+        wt_proc = run_git(["diff", "-U0", "HEAD"], worktree)
+        if wt_proc.returncode == 0:
+            hits.extend(scan_diff_text(wt_proc.stdout, compiled))
+        st_proc = run_git(["status", "--porcelain"], worktree)
+        if st_proc.returncode == 0:
+            for st_line in st_proc.stdout.splitlines():
+                if not st_line.startswith("?? "):
+                    continue
+                rel = st_line[3:].strip()
+                fpath = worktree / rel
+                if not fpath.is_file() or fpath.stat().st_size > 1_000_000:
+                    continue
+                try:
+                    lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
+                except OSError:
+                    continue
+                for line_no, content in enumerate(lines, start=1):
+                    for raw_pat, regex in compiled:
+                        if regex.search(content):
+                            hits.append(f"{rel}:{line_no}: matched /{raw_pat}/ -> {content.strip()}")
+
+    if hits:
+        return (False, hits)
+    return (True, [f"Scanned added diff lines against {len(compiled)} pattern(s): clean."])
+
+
+def run_checks_script(root: Path, worktree: Path, base_ref: str) -> tuple[bool, int, float, str]:
+    """Execute main checkout's factory/checks.sh inside the job worktree."""
+    checks_script = root / "factory" / "checks.sh"
+    if not checks_script.is_file():
+        return (False, 1, 0.0, f"Missing checks script: {checks_script}\n")
+
+    env = os.environ.copy()
+    env["FACTORY_BASE_REF"] = base_ref
+    env["FACTORY_MAIN_ROOT"] = str(root)
+    start = time.monotonic()
+    proc = subprocess.run(
+        ["bash", str(checks_script)],
+        cwd=str(worktree),
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    elapsed = round(time.monotonic() - start, 2)
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    return (proc.returncode == 0, proc.returncode, elapsed, combined)
+
+
+def format_checks_md(
+    passed: bool,
+    commit_sha: str,
+    mode: str,
+    prot_ok: bool,
+    prot_notes: list[str],
+    slop_ok: bool,
+    slop_notes: list[str],
+    script_ok: bool,
+    script_exit: int,
+    elapsed: float,
+    log_tail: str,
+) -> str:
+    """Format round-<N>/checks.md."""
+    gate_word = "PASS" if passed else "FAIL"
+    lines = [
+        f"GATE: {gate_word}",
+        f"COMMIT: {commit_sha}",
+        f"MODE: {mode}",
+        "",
+        "## Summary",
+        f"- Protected paths: {'PASS' if prot_ok else 'FAIL'}",
+        f"- Anti-slop diff scan: {'PASS' if slop_ok else 'FAIL'}",
+        f"- checks.sh: {'PASS' if script_ok else 'FAIL'} (exit {script_exit}, {elapsed:.2f}s)",
+        "",
+        "## Protected paths",
+        *[f"- {n}" for n in prot_notes],
+        "",
+        "## Anti-slop diff scan",
+        *[f"- {n}" for n in slop_notes],
+        "",
+        "## checks.sh",
+        "```text",
+        log_tail.strip() or "(no output)",
+        "```",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def run_gate_for_job(root: Path, job_ref: str, merge_mode: bool = False) -> int:
+    """Run all deterministic gate checks for a job and write round-<N>/checks.{log,md}."""
+    config = load_config(root)
+    jroot = root / "factory" / "jobs"
+    job_dir = jroot / job_ref
+    if not job_dir.is_dir():
+        for cand in sorted(jroot.iterdir()) if jroot.is_dir() else []:
+            jfile = cand / "job.json"
+            if jfile.is_file():
+                data = json.loads(jfile.read_text(encoding="utf-8"))
+                if str(data.get("issue_number")) == job_ref or data.get("job_id") == job_ref:
+                    job_dir = cand
+                    break
+    job_file = job_dir / "job.json"
+    if not job_file.is_file():
+        print(f"ERROR: Job not found: {job_ref}", file=sys.stderr)
+        return 1
+
+    job = json.loads(job_file.read_text(encoding="utf-8"))
+    worktree = Path(job["worktree"])
+    if not worktree.is_dir():
+        print(f"ERROR: Worktree missing: {worktree}", file=sys.stderr)
+        return 1
+
+    head_proc = run_git(["rev-parse", "HEAD"], worktree)
+    if head_proc.returncode != 0:
+        print(f"ERROR: Failed to resolve worktree HEAD: {head_proc.stderr.strip()}", file=sys.stderr)
+        return 1
+    commit_sha = head_proc.stdout.strip()
+    base_ref = resolve_base_ref(worktree, config.get("base_branch", "main"))
+
+    prot_ok, prot_notes = check_protected_paths(
+        worktree, base_ref, config.get("protected_paths", []), include_uncommitted=False
+    )
+    slop_ok, slop_notes = check_anti_slop_diff(
+        worktree, base_ref, config.get("anti_slop", {}), include_uncommitted=False
+    )
+    script_ok, script_exit, elapsed, script_output = run_checks_script(root, worktree, base_ref)
+
+    passed = prot_ok and slop_ok and script_ok
+    round_num = int(job.get("round") or 1)
+    round_dir = job_dir / f"round-{round_num}"
+    round_dir.mkdir(parents=True, exist_ok=True)
+
+    full_log = (
+        "=== Protected paths ===\n"
+        + "\n".join(prot_notes)
+        + "\n\n=== Anti-slop diff scan ===\n"
+        + "\n".join(slop_notes)
+        + "\n\n=== checks.sh ===\n"
+        + script_output
+    )
+    (round_dir / "checks.log").write_text(full_log, encoding="utf-8")
+
+    tail_lines = script_output.splitlines()[-40:]
+    checks_md = format_checks_md(
+        passed=passed,
+        commit_sha=commit_sha,
+        mode="merge" if merge_mode else "standard",
+        prot_ok=prot_ok,
+        prot_notes=prot_notes,
+        slop_ok=slop_ok,
+        slop_notes=slop_notes,
+        script_ok=script_ok,
+        script_exit=script_exit,
+        elapsed=elapsed,
+        log_tail="\n".join(tail_lines),
+    )
+    (round_dir / "checks.md").write_text(checks_md, encoding="utf-8")
+    if merge_mode:
+        (job_dir / "merge-checks.md").write_text(checks_md, encoding="utf-8")
+
+    print(
+        f"GATE: {'PASS' if passed else 'FAIL'} | {job['job_id']} round-{round_num} | commit {commit_sha[:12]}"
+    )
+    return 0 if passed else 1
+
+
+def run_stop_hook() -> int:
+    """Claude Code Stop hook handler: verify worktree before builder finishes."""
+    raw = sys.stdin.read().strip()
+    payload: dict[str, Any] = {}
+    if raw:
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = {}
+
+    if payload.get("stop_hook_active"):
+        return 0
+
+    cwd = Path(payload.get("cwd") or os.getcwd()).resolve()
+    root = repo_root()
+    wt_root = (root / ".worktrees").resolve()
+    try:
+        rel = cwd.relative_to(wt_root)
+    except ValueError:
+        return 0
+
+    if not rel.parts:
+        return 0
+    job_id = rel.parts[0]
+    worktree = wt_root / job_id
+    if not worktree.is_dir():
+        return 0
+
+    config = load_config(root)
+    base_ref = resolve_base_ref(worktree, config.get("base_branch", "main"))
+    prot_ok, prot_notes = check_protected_paths(
+        worktree, base_ref, config.get("protected_paths", []), include_uncommitted=True
+    )
+    slop_ok, slop_notes = check_anti_slop_diff(
+        worktree, base_ref, config.get("anti_slop", {}), include_uncommitted=True
+    )
+    script_ok, script_exit, _, script_output = run_checks_script(root, worktree, base_ref)
+
+    if prot_ok and slop_ok and script_ok:
+        return 0
+
+    problems: list[str] = []
+    if not prot_ok:
+        problems.append("Protected paths:\n  " + "\n  ".join(prot_notes))
+    if not slop_ok:
+        problems.append("Anti-slop diff scan:\n  " + "\n  ".join(slop_notes))
+    if not script_ok:
+        tail = "\n".join(script_output.splitlines()[-25:])
+        problems.append(f"checks.sh exited {script_exit}:\n{tail}")
+    print("Builder Stop hook gate failed:\n" + "\n\n".join(problems), file=sys.stderr)
+    return 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="gate", description="Bluefalls factory deterministic gate")
+    parser.add_argument("job", nargs="?", help="Job ID or issue number")
+    parser.add_argument("--merge", action="store_true", help="Run gate in pre-merge mode")
+    parser.add_argument("--hook", action="store_true", help="Run as Claude Code Stop hook")
+    args = parser.parse_args(argv)
+
+    if args.hook:
+        return run_stop_hook()
+    if not args.job:
+        parser.error("job is required unless --hook is specified")
+    return run_gate_for_job(repo_root(), args.job, merge_mode=args.merge)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -41,8 +41,10 @@ backups
 !.vscode/extensions.json
 .idea
 
-# claude code settings
-.claude/
+# claude code settings (local); the software factory agents and skill are shared
+.claude/*
+!.claude/agents/
+!.claude/skills/
 
 # local-only deploy automation (contains hard-coded server credentials)
 scripts/deploy.py
@@ -65,3 +67,6 @@ scripts/_*
 
 # server-issued local CA cert
 caddy-root.crt
+
+/factory/jobs/
+/.worktrees/
