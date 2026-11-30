@@ -1,46 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
   <title id="title">Bluefalls systems mark</title>
-  <desc id="desc">A connected data-flow mark for the Bluefalls wiki, infrastructure, research, and trading projects.</desc>
+  <desc id="desc">Three parallel waterfall streams plunging from upper-left blue crest to lower-right teal and amber basin.</desc>
   <defs>
-    <linearGradient id="bg" x1="76" y1="56" x2="436" y2="456" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#172126" />
-      <stop offset="0.52" stop-color="#101316" />
-      <stop offset="1" stop-color="#1c1b16" />
+    <linearGradient id="bg" x1="64" y1="40" x2="448" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#17212b" />
+      <stop offset="0.55" stop-color="#101418" />
+      <stop offset="1" stop-color="#0b0e11" />
     </linearGradient>
-    <linearGradient id="flow" x1="128" y1="100" x2="394" y2="420" gradientUnits="userSpaceOnUse">
+    <radialGradient id="glow" cx="256" cy="256" r="230" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#50d6c9" stop-opacity="0.16" />
+      <stop offset="1" stop-color="#50d6c9" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="w1" x1="114" y1="114" x2="398" y2="302" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#75a7ff" />
-      <stop offset="0.46" stop-color="#50d6c9" />
+      <stop offset="0.52" stop-color="#50d6c9" />
+      <stop offset="1" stop-color="#7cebe0" />
+    </linearGradient>
+    <linearGradient id="w2" x1="114" y1="162" x2="398" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8bb6ff" />
+      <stop offset="0.5" stop-color="#50d6c9" />
+      <stop offset="1" stop-color="#50d6c9" />
+    </linearGradient>
+    <linearGradient id="w3" x1="114" y1="210" x2="398" y2="398" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#75a7ff" />
+      <stop offset="0.45" stop-color="#50d6c9" />
       <stop offset="1" stop-color="#f4b860" />
     </linearGradient>
-    <linearGradient id="pulse" x1="132" y1="334" x2="394" y2="334" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#82c979" />
-      <stop offset="0.58" stop-color="#50d6c9" />
-      <stop offset="1" stop-color="#f4b860" />
-    </linearGradient>
-    <filter id="soft-shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#000000" flood-opacity="0.38" />
+    <filter id="drop" filterUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.42" />
     </filter>
   </defs>
-  <rect width="512" height="512" rx="96" fill="url(#bg)" />
-  <path d="M96 146H416M96 256H416M96 366H416M146 96V416M256 96V416M366 96V416" stroke="#eef2f2" stroke-opacity="0.055" stroke-width="8" />
-  <path d="M114 124C160 88 226 92 260 130C284 156 286 190 266 216C318 210 380 232 396 288C416 360 348 420 266 396C216 382 182 344 170 306" fill="none" stroke="#eef2f2" stroke-opacity="0.09" stroke-width="36" stroke-linecap="round" />
-  <g filter="url(#soft-shadow)">
-    <path d="M154 114C218 98 272 130 274 180C276 226 238 250 194 256C256 262 320 286 322 344C324 398 266 422 158 392" fill="none" stroke="url(#flow)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" />
-    <path d="M154 114V392" fill="none" stroke="url(#flow)" stroke-width="30" stroke-linecap="round" />
-  </g>
-  <path d="M132 336H182L206 296L248 374L282 324H326L348 298L380 336" fill="none" stroke="url(#pulse)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" />
-  <g fill="#101316" stroke="#eef2f2" stroke-width="10">
-    <circle cx="154" cy="114" r="26" />
-    <circle cx="274" cy="180" r="23" />
-    <circle cx="194" cy="256" r="24" />
-    <circle cx="322" cy="344" r="25" />
-    <circle cx="154" cy="392" r="26" />
-  </g>
-  <g fill="url(#flow)">
-    <circle cx="154" cy="114" r="13" />
-    <circle cx="274" cy="180" r="11" />
-    <circle cx="194" cy="256" r="12" />
-    <circle cx="322" cy="344" r="12" />
-    <circle cx="154" cy="392" r="13" />
+
+  <rect width="512" height="512" rx="108" fill="url(#bg)" />
+  <rect width="512" height="512" rx="108" fill="url(#glow)" />
+  <rect x="8" y="8" width="496" height="496" rx="100" fill="none" stroke="#eef2f2" stroke-opacity="0.10" stroke-width="6" />
+
+  <g filter="url(#drop)" fill="none" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 114 114 H 168 A 136 136 0 0 1 304 250 V 262 A 40 40 0 0 0 344 302 H 398" stroke="url(#w1)" />
+    <path d="M 114 162 H 168 A 88 88 0 0 1 256 250 V 262 A 88 88 0 0 0 344 350 H 398" stroke="url(#w2)" />
+    <path d="M 114 210 H 168 A 40 40 0 0 1 208 250 V 262 A 136 136 0 0 0 344 398 H 398" stroke="url(#w3)" />
   </g>
 </svg>
