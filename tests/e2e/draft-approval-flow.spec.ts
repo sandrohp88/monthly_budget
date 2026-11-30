@@ -93,15 +93,12 @@ test("pending-review draft: approving it creates a one-time expense and the draf
   const dbPath = path.resolve(process.cwd(), "data", "test.db");
   const draftId = seedPendingDraft(dbPath, draftDate, description);
 
-  // Drive the actual approve transition. The app ships a
-  // PlaidDraftApproveDialog component for reviewing pending_review drafts,
-  // but nothing currently renders it — /transactions only ever lists
-  // status=approved drafts (app/(app)/transactions/page.tsx hardcodes
-  // listPlaidDrafts(userId, "approved")), so there is no click-through
-  // affordance in the shipped UI to open it. Approving through the same
-  // PATCH endpoint that dialog calls exercises the identical server-side
-  // transition (draft -> approved, one_time_expense created) without
-  // modifying any existing file to wire up the dead component.
+  // Drive the actual approve transition. The shipped UI has no
+  // draft-review screen: /transactions only ever lists status=approved
+  // drafts (app/(app)/transactions/page.tsx hardcodes
+  // listPlaidDrafts(userId, "approved")), so there is nothing to click
+  // through. Approving through the PATCH endpoint directly exercises the
+  // server-side transition (draft -> approved, one_time_expense created).
   const approveRes = await page.request.patch(`/api/plaid/drafts/${draftId}`, {
     data: { action: "approve" },
   });
