@@ -6,10 +6,10 @@
 #
 #   1. Node 22 (better-sqlite3 ABI; package.json engines ">=22 <23") through mise.
 #   2. npm ci in fresh worktrees.
-#   3. npm run check: tsc, eslint, vitest, next build.
-#   4. knip ratchet: no unused file/export/dependency that is not in factory/knip-baseline.json.
-#   5. Migrations are append-only and the Drizzle journal matches the SQL files.
-#   6. Diff guards: no console.log, no float money parsing, no toFixed on cents.
+#   3. Diff guards (fast): no console.log, no float money parsing, no toFixed on cents.
+#   4. npm run check: tsc, eslint, vitest, next build.
+#   5. knip ratchet: no unused file/export/dependency that is not in factory/knip-baseline.json.
+#   6. Migrations are append-only and the Drizzle journal matches the SQL files.
 #   7. Optional Playwright (FACTORY_E2E=1). CI runs the full e2e suite on every PR anyway.
 set -euo pipefail
 
@@ -39,16 +39,35 @@ if [ ! -d node_modules ] || [ package-lock.json -nt node_modules ]; then
   npm ci --no-audit --no-fund --prefer-offline
 fi
 
-# 3. Typecheck, lint, unit tests, production build -------------------------------------------
+# 3. Diff guards first: cheap, fail fast (added lines in non-test sources only) ----------
+echo "==> diff guards against ${BASE_REF}"
+ADDED="$(git diff -U0 "${BASE_REF}...HEAD" -- '*.ts' '*.tsx' '*.js' '*.mjs' \
+  ':!*.test.ts' ':!*.test.tsx' ':!tests/**' | grep -E '^\+[^+]' || true)"
+fail_on() {
+  local label="$1" pattern="$2" hits
+  hits="$(printf '%s\n' "$ADDED" | grep -nE "$pattern" || true)"
+  if [ -n "$hits" ]; then
+    echo "FAIL: $label:" >&2
+    printf '%s\n' "$hits" >&2
+    exit 1
+  fi
+}
+fail_on "stray console.log() added" '\bconsole\.log\s*\('
+fail_on "float money parsing added (money is integer cents)" \
+  'parse(Float|Int)\([^)]*([Aa]mount|[Cc]ents|[Bb]alance|[Tt]otal|[Pp]rice|[Ff]ee)'
+fail_on "Number() on a cents value added" 'Number\([^)]*[Cc]ents'
+fail_on "toFixed() on a cents value (format through the money helpers)" '[Cc]ents[A-Za-z_]*\)?\.toFixed\('
+
+# 4. Typecheck, lint, unit tests, production build -------------------------------------------
 echo "==> npm run check"
 npm run check
 
-# 4. knip ratchet ----------------------------------------------------------------------------
+# 5. knip ratchet ----------------------------------------------------------------------------
 echo "==> knip@$KNIP_VERSION ratchet against factory/knip-baseline.json"
 npx -y "knip@$KNIP_VERSION" --no-progress --reporter json >"$TMP_DIR/knip.json" 2>/dev/null || true
 node "$MAIN_ROOT/factory/knip-ratchet.cjs" "$TMP_DIR/knip.json" "$KNIP_BASELINE"
 
-# 5. Migrations: append-only + journal parity ------------------------------------------------
+# 6. Migrations: append-only + journal parity ------------------------------------------------
 echo "==> migrations append-only and journal parity ($MIGRATIONS)"
 CHANGED="$(git diff --name-status "${BASE_REF}...HEAD" -- "$MIGRATIONS" || true)"
 if [ -n "$CHANGED" ]; then
@@ -80,25 +99,6 @@ for (const f of sql) if (!tags.has(f)) { console.error(`FAIL: ${dir}/${f} has no
 for (const t of tags) if (!sql.includes(t)) { console.error(`FAIL: journal entry ${t} has no SQL file`); process.exit(1); }
 console.log(`migrations: ${sql.length} SQL files, journal in parity`);
 NODE
-
-# 6. Diff guards (added lines in non-test sources only) ---------------------------------------
-echo "==> diff guards against ${BASE_REF}"
-ADDED="$(git diff -U0 "${BASE_REF}...HEAD" -- '*.ts' '*.tsx' '*.js' '*.mjs' \
-  ':!*.test.ts' ':!*.test.tsx' ':!tests/**' | grep -E '^\+[^+]' || true)"
-fail_on() {
-  local label="$1" pattern="$2" hits
-  hits="$(printf '%s\n' "$ADDED" | grep -nE "$pattern" || true)"
-  if [ -n "$hits" ]; then
-    echo "FAIL: $label:" >&2
-    printf '%s\n' "$hits" >&2
-    exit 1
-  fi
-}
-fail_on "stray console.log() added" '\bconsole\.log\s*\('
-fail_on "float money parsing added (money is integer cents)" \
-  'parse(Float|Int)\([^)]*([Aa]mount|[Cc]ents|[Bb]alance|[Tt]otal|[Pp]rice|[Ff]ee)'
-fail_on "Number() on a cents value added" 'Number\([^)]*[Cc]ents'
-fail_on "toFixed() on a cents value (format through the money helpers)" '[Cc]ents[A-Za-z_]*\)?\.toFixed\('
 
 # 7. Optional browser tests ------------------------------------------------------------------
 if [ "${FACTORY_E2E:-0}" = "1" ]; then
