@@ -129,7 +129,6 @@ components/
                              limit renders NOTHING — never 0%.
   money.tsx, date-label.tsx, money-input.tsx
   category-dialog.tsx      ← shared "add new category" dialog (used in 2 places)
-  plaid-draft-approve-dialog.tsx ← approve a Plaid draft into a real expense
 
 lib/
   db/
