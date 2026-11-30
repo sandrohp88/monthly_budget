@@ -84,6 +84,16 @@
       "builder": 1800000,
       "reviewer": 900000,
       "scout": 600000
+    },
+    "agent_args": {
+      "claude": [
+        "--add-dir",
+        "{root}/factory/jobs"
+      ],
+      "codex": [
+        "--sandbox",
+        "workspace-write"
+      ]
     }
   },
   "protected_paths": [
