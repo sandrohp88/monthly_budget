@@ -20,6 +20,9 @@ export default [
       "**/.next/**",
       "**/out/**",
       "**/dist/**",
+      // Software-factory tooling (Python + gate helpers) and its job worktrees.
+      "factory/**",
+      ".worktrees/**",
       "**/coverage/**",
       "**/playwright-report/**",
       "**/test-results/**",
