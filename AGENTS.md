@@ -162,6 +162,15 @@ Stop and ask for clarification before continuing when:
 - The safest implementation choice would significantly expand scope beyond the
   requested feature.
 
+## Software factory (`factory/`)
+
+The owner approved the Bluefalls software factory for this repo. It is the one standing exception to the worktree rule above: `factory/bin/job` creates `.worktrees/<job-id>` for each `factory`-labelled issue and removes it when the job ends.
+
+- Gate: `factory/checks.sh` (Node 22 via mise, `npm run check`, knip ratchet against `factory/knip-baseline.json`, append-only migrations and journal parity, diff guards for `console.log` and float money). `factory/bin/gate <job>` runs it and also rejects edits to protected paths and new skipped or focused tests.
+- Protected paths (`factory/config.json`): the gate files, `.claude/agents/*`, `.claude/skills/*`, `.github/workflows/*`, Docker/Caddy files, and backup scripts. A factory job cannot change them; the owner does.
+- The approver always escalates changes to projection or reconciliation meaning, migrations, Plaid, auth, push, dependencies, and deploy files (`.claude/agents/approver.md`).
+- The factory merges to `main` at most. It never deploys. Production deploys stay manual and human-approved.
+
 ## Cursor Cloud specific instructions
 
 Cloud Agents install with `npm ci` on the default image (Node 22 and a C/C++ toolchain are already present; `better-sqlite3` and `argon2` compile during install). On every boot, `start` creates a gitignored `.env` when one is missing, copies `.env.fixture` to `.env.local` when that file is missing, rebuilds `data/dev-fixture.db` when nothing is listening on port 3000, and runs `npm run dev` on `0.0.0.0:3000`.
