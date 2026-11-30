@@ -52,6 +52,14 @@ DEFAULTS: dict[str, Any] = {
     "quota_threshold_pct": 80,
     "timeouts_ms": {"builder": 1800000, "reviewer": 900000, "scout": 600000},
     "start_timeout_ms": 60000,
+    # Extra CLI flags per kind. {root} = main checkout, {worktree} = job worktree.
+    # The artifact lives in {root}/factory/jobs, outside the builder's worktree, so claude gets
+    # --add-dir. Reviewers start in {root}; codex needs a writable sandbox there to write its review
+    # (codex rejects --add-dir outside workspace-write and exits).
+    "agent_args": {
+        "claude": ["--add-dir", "{root}/factory/jobs"],
+        "codex": ["--sandbox", "workspace-write"],
+    },
 }
 ROLE_RE = re.compile(r"^(builder|scout|reviewer-[a-z]+)$")
 
@@ -231,7 +239,7 @@ def agent_state(name: str) -> str:
     return find_id(data, "agent_status") or find_id(data, "status") or "unknown"
 
 
-def ensure_pane(state: dict[str, Any], name: str, wt: str) -> str:
+def ensure_pane(state: dict[str, Any], name: str, wt: str, cwd: str) -> str:
     if name in state.get("agents", {}):
         return state["agents"][name]["pane"]
     if not state.get("root_pane"):
@@ -245,7 +253,7 @@ def ensure_pane(state: dict[str, Any], name: str, wt: str) -> str:
     if state.pop("root_free", False):
         return state["root_pane"]
     split = herdr(["pane", "split", "--pane", state["root_pane"], "--direction", "right",
-                   "--cwd", wt, "--no-focus"], timeout=60)
+                   "--cwd", cwd, "--no-focus"], timeout=60)
     pane = find_id(split, "pane_id")
     if not pane:
         raise DispatchError("herdr pane split returned no pane_id", code=5)
@@ -266,6 +274,29 @@ def verify_artifact(path: Path, marker: re.Pattern[str] | None, started: float) 
     return True, first
 
 
+def finish(args: argparse.Namespace, state: dict[str, Any], state_path: Path, name: str, kind: str,
+           notes: list[str], job: dict[str, Any], artifact: Path, marker: re.Pattern[str] | None,
+           since: float) -> int:
+    """Check the settled turn: blocked -> 3; artifact invalid -> 4; else print the result."""
+    status = agent_state(name)
+    if status == "blocked":
+        raise DispatchError(f"{name} is blocked and needs the operator. Press F8 in herdr, answer it, "
+                            f"then run: herdr-dispatch {job['job_id']} {args.role} --resume", code=3)
+    ok, detail = verify_artifact(artifact, marker, since)
+    print(json.dumps({"job": job["job_id"], "role": args.role, "kind": kind, "agent": name,
+                      "pane": state["agents"][name]["pane"], "status": status, "notes": notes,
+                      "artifact": str(artifact), "artifact_ok": ok, "first_line": detail}))
+    if not ok:
+        print(f"ARTIFACT INVALID: {detail}. Inspect: herdr agent read {shlex.quote(name)} "
+              "--source recent-unwrapped --lines 160", file=sys.stderr)
+        return 4
+    if args.close_pane:
+        herdr(["pane", "close", state["agents"][name]["pane"]], timeout=30)
+        state["agents"].pop(name, None)
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="herdr-dispatch", description=__doc__.split("\n")[0])
     ap.add_argument("job", help="job id or issue number")
@@ -275,6 +306,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, help="turn timeout in ms")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; do not call herdr")
     ap.add_argument("--close-pane", action="store_true", help="close the pane after a valid artifact")
+    ap.add_argument("--resume", action="store_true",
+                    help="do not prompt again: wait for the last turn to settle, then verify the artifact")
+    ap.add_argument("agent_args", nargs="*", help="extra agent CLI flags (put them after --)")
     args = ap.parse_args(argv)
 
     started = time.time()
@@ -299,31 +333,54 @@ def main(argv: list[str] | None = None) -> int:
         timeout = args.timeout or settings["timeouts_ms"].get(
             "reviewer" if args.role.startswith("reviewer-") else args.role, 900000)
         wt = str(job.get("worktree") or root / ".worktrees" / job["job_id"])
+        # The builder works in the worktree; reviewers and the scout read it from the main checkout.
+        pane_cwd = wt if args.role == "builder" else str(root)
+        fmt = {"root": str(root), "worktree": wt}
+        agent_args = [a.format(**fmt) for a in settings.get("agent_args", {}).get(kind, [])]
+        agent_args += [a.format(**fmt) for a in args.agent_args]
 
         if args.dry_run:
             print(json.dumps({"job": job["job_id"], "role": args.role, "kind": kind, "agent": name,
                               "notes": notes, "artifact": str(artifact), "timeout_ms": timeout,
-                              "worktree": wt, "prompt": prompt}, indent=2))
+                              "worktree": wt, "cwd": pane_cwd, "agent_args": agent_args,
+                              "prompt": prompt}, indent=2))
             return 0
         if not Path(wt).is_dir():
             raise DispatchError(f"Worktree missing: {wt} (advance the job past intake first)")
 
         artifact.parent.mkdir(parents=True, exist_ok=True)
         existing = state.get("agents", {}).get(name)
+        if args.resume:
+            if not existing or not existing.get("prompted_at"):
+                raise DispatchError(f"--resume: {name} has no earlier prompt in herdr.json")
+            if agent_state(name) == "blocked":
+                raise DispatchError(f"{name} is still blocked; answer it in herdr (F8)", code=3)
+            herdr(["agent", "wait", name, "--timeout", str(timeout)], timeout=timeout / 1000 + 60)
+            return finish(args, state, state_path, name, kind, notes, job, artifact, marker,
+                          float(existing["prompted_at"]))
         if existing and existing.get("kind") != kind:
             raise DispatchError(f"Agent {name} already runs kind {existing['kind']}; close it before "
                                 f"switching to {kind}")
         if not existing or agent_state(name) == "missing":
             state.get("agents", {}).pop(name, None)
-            pane = ensure_pane(state, name, wt)
+            pane = ensure_pane(state, name, wt, pane_cwd)
             state.setdefault("agents", {})[name] = {"kind": kind, "pane": pane, "role": args.role}
             try:
                 herdr(["agent", "start", name, "--kind", kind, "--pane", pane,
-                       "--timeout", str(settings["start_timeout_ms"])],
+                       "--timeout", str(settings["start_timeout_ms"])]
+                      + (["--", *agent_args] if agent_args else []),
                       timeout=settings["start_timeout_ms"] / 1000 + 30)
             except DispatchError as exc:
                 if "agent_not_ready" not in str(exc):
                     state["agents"].pop(name, None)
+                    if pane != state.get("root_pane"):
+                        try:  # do not leave an orphan shell pane behind
+                            herdr(["pane", "close", pane], timeout=30)
+                        except DispatchError:
+                            pass
+                    elif not state["agents"]:
+                        state["root_free"] = True
+                    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
                     raise
                 # First-run trust/auth dialog: keep the pane so a re-run reuses the agent.
                 state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
@@ -335,25 +392,11 @@ def main(argv: list[str] | None = None) -> int:
 
         if agent_state(name) == "blocked":
             raise DispatchError(f"{name} is blocked before the prompt; press F8 in herdr", code=3)
+        state["agents"][name]["prompted_at"] = started
+        state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
         herdr(["agent", "prompt", name, prompt, "--wait", "--timeout", str(timeout)],
               timeout=timeout / 1000 + 60)
-        status = agent_state(name)
-        if status == "blocked":
-            raise DispatchError(f"{name} is blocked and needs the operator (press F8 in herdr)", code=3)
-        ok, detail = verify_artifact(artifact, marker, started)
-        result = {"job": job["job_id"], "role": args.role, "kind": kind, "agent": name,
-                  "pane": state["agents"][name]["pane"], "status": status, "notes": notes,
-                  "artifact": str(artifact), "artifact_ok": ok, "first_line": detail}
-        print(json.dumps(result))
-        if not ok:
-            print(f"ARTIFACT INVALID: {detail}. Inspect: herdr agent read {shlex.quote(name)} "
-                  "--source recent-unwrapped --lines 160", file=sys.stderr)
-            return 4
-        if args.close_pane:
-            herdr(["pane", "close", state["agents"][name]["pane"]], timeout=30)
-            state["agents"].pop(name, None)
-            state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-        return 0
+        return finish(args, state, state_path, name, kind, notes, job, artifact, marker, started)
     except DispatchError as exc:
         print(f"herdr-dispatch: {exc}", file=sys.stderr)
         return exc.code
