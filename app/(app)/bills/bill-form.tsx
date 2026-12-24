@@ -104,6 +104,10 @@ export function BillForm({
 
   const monthlyEq = intervalMonths > 0 ? Math.round(amountCents / intervalMonths) : amountCents;
 
+  // The create dialog can open (`n` shortcut) over the edit sheet, so the two
+  // forms need their own label/trigger ids.
+  const idPrefix = initial ? "bill-edit" : "bill";
+
   const onPresetChange = (v: string) => {
     setIntervalPreset(v);
     if (v !== CUSTOM_PRESET) {
@@ -143,7 +147,7 @@ export function BillForm({
         <div className="space-y-1.5">
           {/* The button stays outside the label so it is not part of the select's name. */}
           <div className="flex items-center justify-between text-[12px] font-medium leading-none">
-            <Label htmlFor="bill-category">Category</Label>
+            <Label htmlFor={`${idPrefix}-category`}>Category</Label>
             <button
               type="button"
               onClick={() => setCategoryDialogOpen(true)}
@@ -153,7 +157,7 @@ export function BillForm({
             </button>
           </div>
           <Select value={category} onValueChange={setCategory}>
-            <SelectTrigger id="bill-category">
+            <SelectTrigger id={`${idPrefix}-category`}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -166,9 +170,9 @@ export function BillForm({
           </Select>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="bill-frequency">Frequency</Label>
+          <Label htmlFor={`${idPrefix}-frequency`}>Frequency</Label>
           <Select value={intervalPreset} onValueChange={onPresetChange}>
-            <SelectTrigger id="bill-frequency">
+            <SelectTrigger id={`${idPrefix}-frequency`}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -208,9 +212,9 @@ export function BillForm({
           </div>
         ) : null}
         <div className="col-span-1 space-y-1.5 sm:col-span-2">
-          <Label htmlFor="bill-paid-via">Paid via</Label>
+          <Label htmlFor={`${idPrefix}-paid-via`}>Paid via</Label>
           <Select value={paidViaCardId} onValueChange={setPaidViaCardId}>
-            <SelectTrigger id="bill-paid-via">
+            <SelectTrigger id={`${idPrefix}-paid-via`}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

@@ -30,6 +30,77 @@ async function selectSecondOptionByKeyboard(page: Page, combobox: Locator) {
   await expect(combobox).toBeFocused();
 }
 
+/** The id and linked label texts of each select trigger under `scope`. */
+function selectLabels(scope: Locator) {
+  return scope.locator('[role="combobox"]').evaluateAll((elements) =>
+    elements.map((el) => ({
+      id: el.id,
+      labels: Array.from((el as HTMLButtonElement).labels ?? [], (l) => l.textContent),
+    })),
+  );
+}
+
+test("add bill opened over the edit sheet: each form keeps its own select labels", async ({ page }) => {
+  await ensureAuth(page);
+
+  const name = `Label Test Bill ${Date.now()}`;
+  let billId: string | undefined;
+
+  try {
+    const res = await page.request.post("/api/bills", {
+      data: {
+        name,
+        category: "Other",
+        amountCents: 1234,
+        intervalMonths: 1,
+        anchorDate: new Date().toISOString().slice(0, 10),
+      },
+    });
+    expect(res.ok()).toBe(true);
+    billId = ((await res.json()) as { bill: { id: string } }).bill.id;
+
+    await page.goto("/bills");
+    await page.locator("tr").filter({ hasText: name }).click();
+
+    // includeHidden: the sheet is aria-hidden while the dialog is on top of it.
+    const sheet = page.getByRole("dialog", { name, includeHidden: true });
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole("button", { name: /^cancel$/i }).focus();
+    await page.keyboard.press("n");
+
+    const billDialog = page.getByRole("dialog", { name: /^add bill$/i });
+    await expect(billDialog).toBeVisible();
+    await expect(sheet).toBeVisible();
+
+    expect(await selectLabels(sheet)).toEqual([
+      { id: "bill-edit-category", labels: ["Category"] },
+      { id: "bill-edit-frequency", labels: ["Frequency"] },
+      { id: "bill-edit-paid-via", labels: ["Paid via"] },
+    ]);
+    expect(await selectLabels(billDialog)).toEqual([
+      { id: "bill-category", labels: ["Category"] },
+      { id: "bill-frequency", labels: ["Frequency"] },
+      { id: "bill-paid-via", labels: ["Paid via"] },
+    ]);
+
+    const names = [/^category$/i, /^frequency$/i, /^paid via$/i];
+    for (const label of names) {
+      await expect(billDialog.getByRole("combobox", { name: label })).toBeVisible();
+    }
+
+    // Escape closes the top dialog only; the sheet keeps its names.
+    await page.keyboard.press("Escape");
+    await expect(billDialog).toBeHidden();
+    for (const label of names) {
+      await expect(sheet.getByRole("combobox", { name: label })).toBeVisible();
+    }
+  } finally {
+    if (billId) {
+      expect((await page.request.delete(`/api/bills/${billId}`)).ok()).toBe(true);
+    }
+  }
+});
+
 test("bill dialogs: every select keeps its visible label as accessible name", async ({ page }) => {
   await ensureAuth(page);
 
