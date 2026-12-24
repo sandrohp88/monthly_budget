@@ -141,8 +141,9 @@ export function BillForm({
           <MoneyInput id="amount" valueCents={amountCents} onChangeCents={setAmountCents} />
         </div>
         <div className="space-y-1.5">
-          <Label className="flex items-center justify-between">
-            <span>Category</span>
+          {/* The button stays outside the label so it is not part of the select's name. */}
+          <div className="flex items-center justify-between text-[12px] font-medium leading-none">
+            <Label htmlFor="bill-category">Category</Label>
             <button
               type="button"
               onClick={() => setCategoryDialogOpen(true)}
@@ -150,9 +151,9 @@ export function BillForm({
             >
               <Plus className="h-3 w-3" /> Add new
             </button>
-          </Label>
+          </div>
           <Select value={category} onValueChange={setCategory}>
-            <SelectTrigger>
+            <SelectTrigger id="bill-category">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -165,9 +166,9 @@ export function BillForm({
           </Select>
         </div>
         <div className="space-y-1.5">
-          <Label>Frequency</Label>
+          <Label htmlFor="bill-frequency">Frequency</Label>
           <Select value={intervalPreset} onValueChange={onPresetChange}>
-            <SelectTrigger>
+            <SelectTrigger id="bill-frequency">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -207,9 +208,9 @@ export function BillForm({
           </div>
         ) : null}
         <div className="col-span-1 space-y-1.5 sm:col-span-2">
-          <Label>Paid via</Label>
+          <Label htmlFor="bill-paid-via">Paid via</Label>
           <Select value={paidViaCardId} onValueChange={setPaidViaCardId}>
-            <SelectTrigger>
+            <SelectTrigger id="bill-paid-via">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
