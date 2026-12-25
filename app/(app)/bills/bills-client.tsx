@@ -1002,9 +1002,9 @@ function VariableBillForm({
           <MoneyInput id="bills-expected-amount" valueCents={amountCents} onChangeCents={setAmountCents} />
         </div>
         <div className="space-y-1.5">
-          <Label>Category</Label>
+          <Label htmlFor="variable-category">Category</Label>
           <Select value={category} onValueChange={setCategory}>
-            <SelectTrigger>
+            <SelectTrigger id="variable-category">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
