@@ -22,10 +22,18 @@ async function expectCategoryLabelled(page: Page, dialog: Locator) {
   ).toEqual(["Category"]);
 
   await expect(combobox).not.toBeFocused();
-  await label.click();
-  // A label click can also open the list. Close it, so focus returns to the trigger.
   // Look up by id: the dialog is aria-hidden while the list is open.
   const trigger = page.locator(`[id="${id}"]`);
+  // An open list takes focus at once, so record the trigger's focus as it happens.
+  await trigger.evaluate((el) => {
+    el.removeAttribute("data-e2e-focused");
+    el.addEventListener("focus", () => el.setAttribute("data-e2e-focused", "true"), {
+      once: true,
+    });
+  });
+  await label.click();
+  await expect(trigger).toHaveAttribute("data-e2e-focused", "true");
+  // A label click can also open the list. Close it, so focus returns to the trigger.
   if ((await trigger.getAttribute("aria-expanded")) === "true") {
     await expect(page.getByRole("option", { name: "Other", exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
