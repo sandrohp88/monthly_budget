@@ -315,6 +315,7 @@ function AssetForm({
     initial?.asOfDate ?? today,
   );
   const [submitting, setSubmitting] = React.useState(false);
+  const categoryId = React.useId();
 
   return (
     <form
@@ -380,9 +381,9 @@ function AssetForm({
           />
         </div>
         <div className="col-span-2 space-y-1.5">
-          <Label>Category</Label>
+          <Label htmlFor={categoryId}>Category</Label>
           <Select value={category} onValueChange={setCategory}>
-            <SelectTrigger>
+            <SelectTrigger id={categoryId}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
